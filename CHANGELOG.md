@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-12-15
+
+### Upgrade notes
+
+- Clients must handle exception `0x0B` during startup and when data is missing or stale.
+- Set `MAX_PV_KW` above the maximum expected PV output (default 20 kW).
+- Existing Home Assistant statistics are unchanged. Check historical counters separately.
+
 ### Fixed
 
 - Every request now has its own transaction ID, and a reply is only accepted if its ID,
@@ -21,11 +29,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   instead of zeros or old values.
 - Replies to forwarded writes are checked for ID and echo.
 
+### Documentation
+
+- Updated systemd installation, upgrade steps, connection handling and cache expiry.
+
 ### Added
 
 - Plausibility checks for the cumulative and daily PV yield counters. A rejected counter
   only moves to a new value after three consistent reads.
 - `MAX_PV_KW` and `SESSION_INIT_DELAY` environment variables.
+- Optional `PV_TIMEZONE` for the inverter’s daily reset, including daylight
+  saving changes. Unset or empty keeps the process-local date. Named zones
+  require Python 3.9+ and zone data, included in the Docker image.
 - Tests in `tests/`, run with `python3 -m unittest discover tests`.
 
 ## [1.0.0] - 2026-08-17
@@ -51,4 +66,6 @@ SUN2000 with a LUNA2000 battery since 2026-07-21.
   `docker-compose.yml`, and a systemd service unit.
 - No third-party Python dependencies — standard library only.
 
+[Unreleased]: https://github.com/cloudapp-dev/sun2000-modbus-cache/compare/v1.0.1...HEAD
+[1.0.1]: https://github.com/cloudapp-dev/sun2000-modbus-cache/releases/tag/v1.0.1
 [1.0.0]: https://github.com/cloudapp-dev/sun2000-modbus-cache/releases/tag/v1.0.0

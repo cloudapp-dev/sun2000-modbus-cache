@@ -1,7 +1,7 @@
 # sun2000-modbus-cache
 
 **A Modbus TCP cache and write-through proxy for Huawei SUN2000 inverters.**
-One connection to the inverter, as many clients as you want. No dependencies.
+Multiple clients share one polling loop. The proxy uses only the Python standard library.
 
 ## The problem
 
@@ -30,25 +30,27 @@ This proxy sits between your clients and the inverter:
 ```
   Home Assistant  ┐
   AC·THOR         ├──►  sun2000-modbus-cache  ──►  SUN2000 / SDongle
-  dashboard       ┘         (one connection)
+  dashboard       ┘         (shared reads)
   …any number
 ```
 
-- Holds **exactly one** connection to the inverter and polls a configured set of
-  registers on an interval (default every 10 s).
+- Opens one connection per polling cycle, reads the configured register batches,
+  then closes it. By default the next cycle starts 10 seconds after a successful poll.
 - Serves those cached values to **any number** of Modbus TCP clients (FC3, read
   holding registers) — instantly, with no load on the inverter.
-- **Forwards writes** (FC6, write single register) straight through to the
-  inverter, so control paths keep working.
-- Keeps serving the last known values when the inverter is briefly unreachable,
-  instead of failing every client at once. Stale caches are logged.
+- Opens a separate connection for each single-register write (FC6) and checks
+  the reply before acknowledging it to the client.
+- Serves the last accepted values during brief outages, up to 120 seconds
+  after the last successful read of each batch.
 
 Because reads are served from memory, a client can poll as fast as it likes
 without the inverter ever noticing.
 
 ## Requirements
 
-Python 3.8+. **No third-party packages** — standard library only.
+Python 3.8+ with the standard library. Setting `PV_TIMEZONE` requires Python
+3.9+ and an IANA time zone database (usually the OS package `tzdata`).
+The Docker image includes both.
 
 ## Quick start
 
@@ -70,10 +72,29 @@ docker compose up -d   # edit SUN2000_HOST in docker-compose.yml first
 ### systemd
 
 ```bash
-sudo cp modbus_cache_server.py /opt/sun2000-modbus-cache/
-sudo cp sun2000-modbus-cache.service /etc/systemd/system/
-sudo systemctl enable --now sun2000-modbus-cache
+sudo install -d -m 0755 /opt/sun2000-modbus-cache
+sudo install -m 0644 modbus_cache_server.py /opt/sun2000-modbus-cache/
+sudo install -m 0644 sun2000-modbus-cache.service /etc/systemd/system/
+sudoedit /etc/systemd/system/sun2000-modbus-cache.service
 ```
+
+Replace the example address in `Environment=SUN2000_HOST=10.0.0.50` with
+your inverter or SDongle address. Check that `/usr/bin/python3` is available,
+then save the unit and start the service.
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now sun2000-modbus-cache
+systemctl status sun2000-modbus-cache --no-pager
+```
+
+### Upgrading from v1.0.0
+
+Replace the Python file and restart the service with
+`sudo systemctl restart sun2000-modbus-cache`, or run `docker compose up -d --build` from the updated
+checkout. Keep your existing host settings. Check that `MAX_PV_KW` exceeds
+your peak output and that clients handle unavailable readings. The proxy
+does not repair historical statistics.
 
 ## Configuration
 
@@ -86,10 +107,36 @@ All configuration is via environment variables:
 | `SUN2000_UNIT_ID` | `1` | Modbus unit / slave id |
 | `LISTEN_HOST` | `0.0.0.0` | Address to serve on |
 | `LISTEN_PORT` | `5502` | Port to serve on |
-| `POLL_INTERVAL` | `10` | Seconds between inverter polls |
+| `POLL_INTERVAL` | `10` | Seconds to wait after a successful poll |
+| `PV_TIMEZONE` | process local | IANA time zone for the daily PV counter, e.g. `Europe/Rome` |
 | `MAX_PV_KW` | `20` | Limit for PV counter growth in kW, set it above your real output |
 | `SESSION_INIT_DELAY` | `1.5` | Seconds to wait after connecting before the first request |
 | `LOG_LEVEL` | `INFO` | `DEBUG` for per-batch detail |
+
+### Daily counter and time zones
+
+Set `PV_TIMEZONE` to the inverter’s time zone when its calendar differs from
+the host’s. For example, midnight in Rome falls at 23:00 UTC in winter and
+22:00 UTC in summer. The proxy uses the local date to recognize a reset of
+the daily yield (register 32114). A drop on the same local date still needs
+three consistent readings. The cumulative yield (32106) never gets a
+midnight reset. Log timestamps stay in the process time zone.
+
+For Docker Compose, set `PV_TIMEZONE=Europe/Rome` in the project’s `.env`
+file or pass it when recreating the container:
+
+```bash
+PV_TIMEZONE=Europe/Rome docker compose up -d --build
+```
+
+For systemd, uncomment `Environment=PV_TIMEZONE=Europe/Rome` in the installed
+unit or add it under `[Service]` in a drop-in. Adjust the name for your site,
+then run `sudo systemctl daemon-reload` and
+`sudo systemctl restart sun2000-modbus-cache`.
+
+Leaving the variable unset or empty preserves the process-local date
+(UTC in the default container). An invalid name or unavailable zone stops
+startup with an error. Check the startup log for the selected zone.
 
 ### Registers
 
@@ -133,9 +180,11 @@ client — they all just talk to a different host and port.
 
 ## Notes and limitations
 
-- **Read values are as fresh as `POLL_INTERVAL`.** That is the trade: every
-  client gets an instant answer, at the cost of data up to one poll interval old.
-  For PV and battery telemetry that's fine; for sub-second control loops it isn't.
+- **Cache freshness.** A poll takes time and individual batches can fail.
+  `POLL_INTERVAL` sets the delay between polls. If any requested register is
+  missing or its batch is more than 120 seconds old, the entire FC3 read
+  returns Modbus exception `0x0B` (gateway target device failed to respond).
+  This can also happen during startup before the first successful read.
 - **Writes are not cached** — they go straight to the inverter and are subject
   to whatever the inverter accepts. If your inverter refuses a write, this proxy
   won't change that.
@@ -151,7 +200,7 @@ detail here:
 
 - [Caching a Huawei SUN2000 over Modbus](https://www.cloudapp.dev/caching-huawei-sun2000-modbus-home-assistant)
 - [The SUN2000 Modbus registers I actually use](https://www.cloudapp.dev/home-assistant-huawei-sun2000-modbus-registers)
-- [Write-through on a Modbus proxy](https://www.cloudapp.dev/home-assistant-modbus-write-through-proxy)
+- [Modbus TCP cache proxy in Python](https://www.cloudapp.dev/home-assistant-modbus-tcp-cache-proxy-python)
 - [Reconnects and stale caches](https://www.cloudapp.dev/home-assistant-modbus-proxy-reconnect-stale-cache)
 
 Built and run in production on a ~9 kWp SUN2000 with a LUNA2000 battery, serving

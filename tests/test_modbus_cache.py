@@ -6,6 +6,10 @@ from pathlib import Path
 import struct
 import os
 import unittest
+from datetime import datetime
+import subprocess
+import sys
+from unittest.mock import patch
 
 os.environ.setdefault('SUN2000_HOST', '127.0.0.1')
 
@@ -85,8 +89,7 @@ class YieldTests(unittest.TestCase):
         self.assertFalse(cache.valid_yield(32106,self.words(30400),t+120))
         self.assertFalse(cache.valid_yield(32106,self.words(30450),t+120))
     def test_daily_reset_only_on_new_day(self):
-        from datetime import datetime
-        t=datetime(2026,10,29,23,59).timestamp()
+        t=datetime(2026,10,29,23,59,tzinfo=cache.PV_TIMEZONE).timestamp()
         self.assertTrue(cache.valid_yield(32114,self.words(20),t))
         self.assertFalse(cache.valid_yield(32114,self.words(0),t+10))
         self.assertTrue(cache.valid_yield(32114,self.words(0),t+120))
@@ -103,12 +106,71 @@ class YieldTests(unittest.TestCase):
         self.assertFalse(cache.valid_yield(32106,self.words(30000),t+26))
         self.assertTrue(cache.valid_yield(32106,self.words(30000),t+39))
     def test_daily_reset_just_after_midnight(self):
-        from datetime import datetime
-        t=datetime(2026,10,31,0,0,5).timestamp()
+        t=datetime(2026,10,31,0,0,5,tzinfo=cache.PV_TIMEZONE).timestamp()
         self.assertTrue(cache.valid_yield(32114,self.words(15.4),t))
         self.assertFalse(cache.valid_yield(32114,self.words(0),t+40))
         self.assertFalse(cache.valid_yield(32114,self.words(0),t+53))
         self.assertTrue(cache.valid_yield(32114,self.words(0),t+66))
+
+def stamp(iso):
+    return datetime.fromisoformat(iso).timestamp()
+
+
+class TimezoneConfigTests(unittest.TestCase):
+    def test_empty_and_unset_keep_local_date(self):
+        for name in (None, ""):
+            with self.subTest(name=name):
+                self.assertIsNone(cache.load_pv_timezone(name))
+                cache.init_cache()
+                with patch.object(cache, "PV_TIMEZONE", None):
+                    t = 1793340000
+                    cache.valid_yield(32114, (0, 100), t)
+                    self.assertEqual(cache.yield_values[32114][2], datetime.fromtimestamp(t).date())
+
+    def test_invalid_zone_stops_startup(self):
+        result = subprocess.run(
+            [sys.executable, str(Path(cache.__file__))],
+            env=dict(os.environ, PV_TIMEZONE="Invalid/Nowhere", SUN2000_HOST="127.0.0.1",
+                     LISTEN_HOST="127.0.0.1", LISTEN_PORT="0"),
+            capture_output=True, text=True, timeout=5,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("PV_TIMEZONE", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+
+
+@unittest.skipIf(sys.version_info < (3, 9), "named zones require Python 3.9")
+class InverterDayTests(unittest.TestCase):
+    def setUp(self):
+        cache.init_cache()
+
+    def reset(self, zone, iso, register=32114):
+        t = stamp(iso)
+        with patch.object(cache, "PV_TIMEZONE", cache.load_pv_timezone(zone)):
+            self.assertTrue(cache.valid_yield(register, (0, 1500), t - 5))
+            return cache.valid_yield(register, (0, 0), t + 5)
+
+    def test_rome_winter_midnight(self):
+        self.assertTrue(self.reset("Europe/Rome", "2026-12-11T23:00:00+00:00"))
+
+    def test_rome_summer_midnight(self):
+        self.assertTrue(self.reset("Europe/Rome", "2026-07-11T22:00:00+00:00"))
+
+    def test_utc_midnight_is_not_rome_midnight(self):
+        self.assertFalse(self.reset("Europe/Rome", "2026-12-12T00:00:00+00:00"))
+
+    def test_explicit_utc(self):
+        self.assertTrue(self.reset("UTC", "2026-12-12T00:00:00+00:00"))
+
+    def test_clock_changes_do_not_reset_the_counter(self):
+        for day in ("2026-03-29", "2026-10-25"):
+            with self.subTest(day=day):
+                cache.init_cache()
+                self.assertFalse(self.reset("Europe/Rome", day + "T01:00:00+00:00"))
+
+    def test_cumulative_counter_ignores_midnight(self):
+        self.assertFalse(self.reset("Europe/Rome", "2026-12-11T23:00:00+00:00", 32106))
+
 
 class TransactionIdTests(unittest.TestCase):
     def test_id_zero_is_never_used(self):

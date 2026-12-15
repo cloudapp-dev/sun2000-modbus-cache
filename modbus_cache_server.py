@@ -20,6 +20,7 @@ Configuration is via environment variables:
     LISTEN_HOST         address to serve on               (default 0.0.0.0)
     LISTEN_PORT         port to serve on                  (default 5502)
     POLL_INTERVAL       seconds between polls             (default 10)
+    PV_TIMEZONE         inverter IANA time zone          (default process local)
     MAX_PV_KW           limit for PV counter growth, kW   (default 20)
     SESSION_INIT_DELAY  wait after connecting, seconds    (default 1.5)
     LOG_LEVEL           INFO / DEBUG / WARNING            (default INFO)
@@ -50,6 +51,25 @@ if not SDONGLE_HOST:
         "SUN2000_HOST is not set.\n"
         "Point it at your inverter's SDongle, e.g.  SUN2000_HOST=10.0.0.50 python3 modbus_cache_server.py"
     )
+
+def load_pv_timezone(name):
+    """Use process-local dates unless the inverter has an explicit time zone."""
+    if not name:
+        return None
+    try:
+        from zoneinfo import ZoneInfo
+    except ImportError:
+        raise SystemExit("PV_TIMEZONE requires Python 3.9 or newer.") from None
+    try:
+        return ZoneInfo(name)
+    except (KeyError, ValueError, OSError):
+        raise SystemExit(
+            f"Cannot load PV_TIMEZONE={name!r}. Check the IANA name "
+            "(e.g. Europe/Rome) and install tzdata."
+        ) from None
+
+
+PV_TIMEZONE = load_pv_timezone(os.environ.get("PV_TIMEZONE"))
 
 # Register batches to read: (start_address, count).
 # Defaults cover a SUN2000 with a LUNA2000 battery and a grid meter. Trim or
@@ -129,7 +149,7 @@ def valid_yield(start, values, stamp=None):
         return True
     stamp = time.time() if stamp is None else stamp
     value = ((values[0] << 16) | values[1]) / 100
-    day = datetime.fromtimestamp(stamp).date()
+    day = datetime.fromtimestamp(stamp, PV_TIMEZONE).date()
     if not 0 <= value <= (10_000_000 if start == 32106 else 250):
         return False
     previous = yield_values.get(start)
@@ -395,6 +415,8 @@ async def forward_write(tx_id, unit_id, reg_addr, reg_value):
 # === Main ===
 async def main():
     init_cache()
+
+    logger.info("PV counter time zone: %s", PV_TIMEZONE or "process local")
 
     # Start reader loop
     reader_task = asyncio.create_task(reader_loop())

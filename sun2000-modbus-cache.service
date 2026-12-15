@@ -6,6 +6,8 @@ After=network-online.target
 Type=simple
 Environment=SUN2000_HOST=10.0.0.50
 Environment=POLL_INTERVAL=10
+# Uncomment and adjust to the inverter’s local time zone.
+# Environment=PV_TIMEZONE=Europe/Rome
 ExecStart=/usr/bin/python3 /opt/sun2000-modbus-cache/modbus_cache_server.py
 Restart=always
 RestartSec=10
